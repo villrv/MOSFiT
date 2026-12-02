@@ -235,8 +235,14 @@ class EigenmodeSolver:
                     kappa0=0.1, kappa_gamma=0.03, k_of_t=None, ni_shape=None,
                     n_modes=None, solver="modes", n_int=2000, t_min=1e-3,
                     T_floor=0.0, static_correction=True, kappa_func=None,
-                    kappa_kw=None, X_ige=None):
+                    kappa_kw=None, X_ige=None, extra_heating=None):
         """Return dict with L, Q_dep, Q_tot (erg/s), R_ph (cm), T_ph (K).
+
+        extra_heating: optional (Q, shape) for a non-radioactive power source (e.g. a magnetar):
+                Q is a callable(t_s) -> deposited power (erg/s, leakage already applied) and shape a
+                per-cell weight (summing to 1) saying where in the ejecta it is deposited. Its
+                deposited power is added to Q_dep and Q_tot. None (default) leaves the light curve
+                unchanged.
 
         k_of_t: callable(t_days) -> multiplier on kappa0 (spatially uniform,
                 time-dependent effective opacity; keeps the modal speedup).
@@ -264,6 +270,12 @@ class EigenmodeSolver:
 
         qg, qp = heating_per_gram(t)
         Q_tot = Mni * (qg + qp)
+        Qx = sx = None
+        if extra_heating is not None:
+            Qx = np.asarray(extra_heating[0](t), dtype=float)
+            sx = np.asarray(extra_heating[1], dtype=float)
+            sx = sx / sx.sum()
+            Q_tot = Q_tot + Qx
         k = np.ones_like(t) if k_of_t is None else np.asarray(k_of_t(t / DAY))
         td2 = 3 * kappa0 * k * M / (C * v)
         integrand = t / td2
@@ -290,10 +302,15 @@ class EigenmodeSolver:
                 Qg = Qc[kk] * (1 - ww[:, 0]) + Qc[kk + 1] * ww[:, 0]
             Q_dep = qg * Qg + qp * dmni.sum()
             R_fast = (td2 / (4 * np.pi * v**3))[:, None] * (qg[:, None] * Pg + qp[:, None] * base)
+            if Qx is not None:
+                Q_dep = Q_dep + Qx
+                R_fast = R_fast + (td2 * Qx / (4 * np.pi * v**3))[:, None] * (sx @ phi_n)[None, :]
             Qcell = src = None
         else:
             fdep = self._fdep(t, v, kappa_gamma, mask)
             Qcell = dmni[None, :] * (qg[:, None] * fdep + qp[:, None])   # erg/s
+            if Qx is not None:
+                Qcell = Qcell + Qx[:, None] * sx[None, :]
             Q_dep = Qcell.sum(1)
             src = (td2 / (4 * np.pi * v**3))[:, None] * Qcell          # = W r
 

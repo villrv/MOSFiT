@@ -1,11 +1,43 @@
 {
-    "PISN":["default"],
-    "SLSN-I":["slsn", "csm", "magni"],
-    "SLSN-II":["csm", "slsn", "magni"],
-    "Ic":["ic", "default"],
-    "Ia":["ia", "ia_physics", "default"],
-    "IIn":["default"],
-    "Kilonova":["kilonova", "rprocess"],
-    "NS + NS":["kilonova"],
-    "BH + NS":["kilonova"]
+    "PISN": [
+        "default"
+    ],
+    "SLSN-I": [
+        "slsn",
+        "csm",
+        "magni"
+    ],
+    "SLSN-II": [
+        "csm",
+        "slsn",
+        "magni"
+    ],
+    "Ic": [
+        "ic",
+        "default"
+    ],
+    "Ia": [
+        "ia",
+        "ia_physics",
+        "default"
+    ],
+    "IIn": [
+        "default"
+    ],
+    "Kilonova": [
+        "kilonova",
+        "rprocess"
+    ],
+    "NS + NS": [
+        "kilonova"
+    ],
+    "BH + NS": [
+        "kilonova"
+    ],
+    "Ic-BL": [
+        "icbl_shell_mag",
+        "icbl_shell",
+        "magni",
+        "default"
+    ]
 }
