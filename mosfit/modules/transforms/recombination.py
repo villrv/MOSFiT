@@ -24,7 +24,7 @@ def _profile(delta, n):
 
     rho ∝ x^-delta for x < 1 and x^-n for 1 <= x <= x_max, where x = v / v_t.
     ``n <= 0`` selects a uniform sphere (x_max = 1). Returns the grid, the
-    enclosed mass fraction mu(x), h(x) = x mu(x), x_max and <x^2>.
+    enclosed mass fraction mu(x), h(x) = x^2 D(x), x_max, <x^2> and D(x_max).
     """
     key = (float(delta), float(n))
     if key in _PROFILE_CACHE:
@@ -42,17 +42,27 @@ def _profile(delta, n):
     cum = np.concatenate(([0.0], np.cumsum(
         0.5 * (dm[1:] + dm[:-1]) * np.diff(x))))
     mu = cum / cum[-1]
+    # Optical-depth-weighted diffusion time of the core inside x:
+    # t_diff(x) = kappa M D(x) / (beta c R), D(x) = (2/3) int_0^x mu'/x' dx',
+    # from t_diff ~ (6 / pi^2) (kappa / c) int_0^r rho r' dr'. D = x^2 for a
+    # uniform sphere, recovering Arnett (1980); for a steep envelope the
+    # dense core dominates instead of the nearly empty outer edge.
+    with np.errstate(divide='ignore', invalid='ignore'):
+        integ = np.where(x > 0.0, dm / cum[-1] / x, 0.0)
+    integ[0] = integ[1] if (n > 0.0 and delta >= 1.0) else 0.0
+    D = (2.0 / 3.0) * np.concatenate(([0.0], np.cumsum(
+        0.5 * (integ[1:] + integ[:-1]) * np.diff(x))))
     x2 = np.concatenate(([0.0], np.cumsum(
         0.5 * (dm[1:] * x[1:] ** 2 + dm[:-1] * x[:-1] ** 2) *
         np.diff(x))))[-1] / cum[-1]
-    out = (x, mu, x * mu, x_max, x2)
+    out = (x, mu, x * x * D, x_max, x2, D[-1])
     _PROFILE_CACHE[key] = out
     return out
 
 
 @njit(cache=True)
 def _integrate(t, heat, R0, v_t, kappa, M, E_th0, T_ph, m_mix,
-               x_tab, mu_tab, h_tab, x_max):
+               x_tab, mu_tab, h_tab, x_max, D_max):
     """Integrate the recombination-wave light curve.
 
     Generalizes Zampieri et al. (2003) / Pumo & Cosentino (2025) to an
@@ -60,15 +70,16 @@ def _integrate(t, heat, R0, v_t, kappa, M, E_th0, T_ph, m_mix,
     fraction mu(x) in the velocity coordinate x = v / v_t. The scale radius
     is R(t) = R0 / x_max + v_t t, so the outer edge starts at R0.
 
-    Before recombination starts, the whole ejecta diffuse as in Arnett
-    (1980), with Y = E R evolving as dY/dt = R (S - L) and
-    L = beta c x_max Y / (kappa M). Once L drops to 4 pi sigma T^4 (x_max R)^2,
-    the ionized core inside the front x_i radiates as a photosphere at the
-    front, L = 4 pi sigma T^4 (x_i R)^2, with diffusion time
-    kappa M mu(x_i) / (beta c x_i R). Its energy is then
-    Y = (4 pi sigma T^4 kappa M / beta c) R^2 x_i mu(x_i), and
+    The diffusion time of the ionized core inside x is
+    t_diff(x) = kappa M D(x) / (beta c R), with D the optical-depth-weighted
+    factor from ``_profile``. Before recombination starts, the whole ejecta
+    diffuse as in Arnett (1980): Y = E R evolves as dY/dt = R (S - L) with
+    L = Y beta c / (kappa M D(x_max)). Once L drops to
+    4 pi sigma T^4 (x_max R)^2, the core inside the front x_i radiates as a
+    photosphere at the front, L = 4 pi sigma T^4 (x_i R)^2, so its energy is
+    Y = (4 pi sigma T^4 kappa M / beta c) R^2 x_i^2 D(x_i), and
     dY/dt = R (S_i - L) moves the front. For a uniform sphere
-    (mu = x^3, x_max = 1) this is exactly the Zampieri et al. equation.
+    (D = x^2, x_max = 1) this is exactly the Zampieri et al. equation.
 
     All times in seconds, cgs units. ``heat`` is the deposited radioactive
     heating (gamma trapping applied); 56Ni is mixed uniformly in mass out to
@@ -79,7 +90,7 @@ def _integrate(t, heat, R0, v_t, kappa, M, E_th0, T_ph, m_mix,
     lum = np.zeros(n - 1)
     xs = np.ones(n)
     K = FOUR_PI * _SIGMA_SB * T_ph ** 4
-    bcx = _BETA * C_CGS * x_max / (kappa * M)
+    bcx = _BETA * C_CGS / (kappa * M * D_max)
     A = K * kappa * M / (_BETA * C_CGS)
     Rs0 = R0 / x_max
     Y = E_th0 * Rs0
@@ -100,7 +111,7 @@ def _integrate(t, heat, R0, v_t, kappa, M, E_th0, T_ph, m_mix,
             lum[k] = L
             if L <= K * (x_max * R_new) ** 2:
                 onset = True
-                Y = A * R_new * R_new * x_max  # continuous at x_i = x_max
+                Y = A * R_new * R_new * x_max ** 2 * D_max  # continuous
             continue
 
         if not ionized:
@@ -188,7 +199,7 @@ class Recombination(Transform):
         if len(self._dense_times_since_exp) < 2:
             return {self.dense_key('luminosities'): new_lums}
 
-        x_tab, mu_tab, h_tab, x_max, x2 = _profile(delta, n_out)
+        x_tab, mu_tab, h_tab, x_max, x2, D_max = _profile(delta, n_out)
         v_t = v_ej * np.sqrt(0.6 / x2)
         E_th0 = f_th * 0.3 * m_ej * v_ej ** 2
 
@@ -207,7 +218,7 @@ class Recombination(Transform):
 
         lum, x_i = _integrate(
             t_int * DAY_CGS, heat, R0, v_t, kappa, m_ej, E_th0, T_ph, m_mix,
-            x_tab, mu_tab, h_tab, x_max)
+            x_tab, mu_tab, h_tab, x_max, D_max)
         t_mid = 0.5 * (t_int[1:] + t_int[:-1])
 
         mask = self._times_to_process >= 0.0

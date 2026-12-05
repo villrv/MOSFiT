@@ -34,7 +34,7 @@
     },
     "temperature":{
         "min_value":4000.0,
-        "max_value":7500.0
+        "max_value":9000.0
     },
     "kappa":{
         "min_value":0.2,
