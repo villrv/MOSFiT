@@ -71,6 +71,18 @@
         "class":"parameter",
         "latex":"E_{\\rm th,0}/E_{\\rm K}"
     },
+    "rho_delta":{
+        "kind":"parameter",
+        "value":1.0,
+        "class":"parameter",
+        "latex":"\\delta_{\\rm core}"
+    },
+    "rho_n":{
+        "kind":"parameter",
+        "value":10.0,
+        "class":"parameter",
+        "latex":"n_{\\rm env}"
+    },
     "temperature":{
         "kind":"parameter",
         "value":6000.0,
@@ -141,7 +153,9 @@
             "temperature",
             "nimix",
             "fthermal",
-            "texplosion"
+            "texplosion",
+            "rho_delta",
+            "rho_n"
         ],
         "replacements":{
             "luminosities":"luminosities_rec"
