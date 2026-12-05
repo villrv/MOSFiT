@@ -8,84 +8,90 @@ from mosfit.modules.transforms.transform import Transform
 
 # Important: Only define one ``Module`` class per file.
 
-# Radiation constant a = 4 sigma / c (cgs).
-_A_RAD = 7.5657e-15
-# Recombination energy per gram for X = 0.7, Y = 0.3 (H: 13.6 eV; He: 79 eV
-# per atom).
-_Q_REC = 0.7 * 13.598 * 1.602e-12 / 1.6726e-24 + \
-    0.3 * 79.0 * 1.602e-12 / (4.0 * 1.6726e-24)
-
-# Lookup tables for the Arnett & Fu (1989) spatial profile
-# psi(x) = sin(pi x) / (pi x), and g(x) = pi^2 int_0^x psi(y) y^2 dy, which is
-# both the fraction of the core's radiation energy inside x and the
-# normalized flux leaving x (so g(1) = 1).
-_X_TAB = np.linspace(0.0, 1.0, 4001)
-_PSI_TAB = np.sinc(_X_TAB)
-_G_TAB = (np.sin(np.pi * _X_TAB) -
-          np.pi * _X_TAB * np.cos(np.pi * _X_TAB)) / np.pi
+# Stefan-Boltzmann constant (cgs).
+_SIGMA_SB = 5.670374e-5
 
 
 @njit(cache=True)
-def _integrate(t, heat, R0, v, t_d0, E_th0, T0, T_rec, M, m_mix,
-               x_tab, psi_tab, g_tab):
+def _integrate(t, heat, R0, v, t_d, E_th0, T_ph, m_mix):
     """Integrate the recombination-wave light curve.
 
-    All times in seconds and all quantities in cgs units. ``heat`` is the
-    deposited radioactive heating at each ``t`` (gamma trapping already
-    applied). Returns the luminosity averaged over each step (assigned to the
-    step midpoint) and the ionized radius fraction ``x_i`` at each ``t``.
+    Follows Zampieri et al. (2003) / Pumo & Cosentino (2025). Before
+    recombination starts, the whole sphere diffuses as in Arnett (1980):
+
+        d(phi)/dt = (R / R0) [S / E_th0 - phi / t_d],    L = E_th0 phi / t_d.
+
+    Once L drops to 4 pi sigma R^2 T_ph^4, the temperature profile is
+    rescaled to the ionized core, sin(pi x / x_i) / (pi x / x_i), so it
+    vanishes at the front, and the luminosity is that of a photosphere at the
+    front, L = 4 pi sigma (x_i R)^2 T_ph^4. Energy conservation then gives
+    one equation for u = R^2 x_i^4:
+
+        du/dt = R [S_i - 4 pi sigma T_ph^4 R^2 x_i^2] /
+                (4 pi sigma T_ph^4 R0 t_d).
+
+    All times in seconds, cgs units. ``heat`` is the deposited radioactive
+    heating (gamma trapping applied). Returns the luminosity averaged over
+    each step (assigned to the step midpoint) and x_i at each ``t``.
     """
     n = len(t)
     lum = np.zeros(n - 1)
     xs = np.ones(n)
-    psi_rev = psi_tab[::-1]
-    x_rev = x_tab[::-1]
+    K = FOUR_PI * _SIGMA_SB * T_ph ** 4
     phi = 1.0
-    x = 1.0
+    u = -1.0  # < 0 until recombination starts
     for k in range(n - 1):
         dt = t[k + 1] - t[k]
-        R_mid = R0 + v * 0.5 * (t[k] + t[k + 1])
-        R_new = R0 + v * t[k + 1]
-        H = 0.5 * (heat[k] + heat[k + 1])
-        if x <= 1.0e-4:
+        H0 = heat[k]
+        H1 = heat[k + 1]
+        if u < 0.0:
+            # Arnett (1980) phase, x_i = 1; exact update for
+            # d(phi)/dt = a - b phi with R at the step midpoint.
+            R_mid = R0 + v * 0.5 * (t[k] + t[k + 1])
+            b = (R_mid / R0) / t_d
+            a = (R_mid / R0) * 0.5 * (H0 + H1) / E_th0
+            phi_eq = a / b
+            phi = phi_eq + (phi - phi_eq) * np.exp(-b * dt)
+            R_new = R0 + v * t[k + 1]
+            L = E_th0 * phi / t_d
+            lum[k] = L
+            if L <= K * R_new * R_new:
+                u = R_new * R_new  # recombination starts, x_i = 1
+            continue
+
+        if u <= 0.0:
             # Fully recombined: heating escapes directly.
-            lum[k] = H
+            lum[k] = 0.5 * (H0 + H1)
             xs[k + 1] = 0.0
             continue
 
-        # Fraction of the heating deposited inside the ionized core
-        # (56Ni uniformly mixed out to mass coordinate m_mix).
-        fcore = min(1.0, x ** 3 / m_mix)
-        g = np.interp(x, x_tab, g_tab)
-
-        # Evolve phi exactly for d(phi)/dt = a - b phi over the step.
-        b = (R_mid / R0) / t_d0
-        a = (R_mid / R0) * fcore * H / (E_th0 * g)
-        phi_eq = a / b
-        phi_new = phi_eq + (phi - phi_eq) * np.exp(-b * dt)
-
-        # The recombination front sits where T(x) = T_rec, i.e.
-        # psi(x) = (T_rec / T0)^4 (R / R0)^4 / phi. It only moves inward.
-        target = (T_rec / T0) ** 4 * (R_new / R0) ** 4 / phi_new
-        if target >= 1.0:
-            x_new = 0.0
-        else:
-            x_new = min(x, np.interp(target, psi_rev, x_rev))
-        g_new = np.interp(x_new, x_tab, g_tab)
-
-        # Luminosity: diffusion from the core, radiation released by the
-        # shell crossing the front, recombination energy, and heating that
-        # is deposited in already-recombined (transparent) material.
-        L_diff = E_th0 * phi_new * g_new / t_d0
-        E_shell = E_th0 * (R0 / R_new) * phi_new * (g - g_new)
-        E_rec = _Q_REC * M * (x ** 3 - x_new ** 3)
-        L_out = (1.0 - fcore) * H
-        lum[k] = L_diff + (E_shell + E_rec) / dt + L_out
-
-        phi = phi_new
-        x = x_new
-        xs[k + 1] = x
+        # Recombination phase: substep so u changes by <= 5% per substep.
+        tt = t[k]
+        e_out = 0.0
+        while tt < t[k + 1] and u > 0.0:
+            R = R0 + v * tt
+            x = (u / (R * R)) ** 0.25
+            H = H0 + (H1 - H0) * (tt - t[k]) / dt
+            fcore = min(1.0, x ** 3 / m_mix)
+            L_ph = K * R * R * x * x
+            dudt = R * (fcore * H - L_ph) / (K * R0 * t_d)
+            h = t[k + 1] - tt
+            if dudt < 0.0:
+                h = min(h, 0.05 * u / -dudt)
+                h = max(h, 1.0e-6 * dt)
+            e_out += (L_ph + (1.0 - fcore) * H) * h
+            u = u + dudt * h
+            tt += h
+        if u <= 0.0:
+            # Front reached the centre within this step: heating for the
+            # remainder of the step escapes directly.
+            u = 0.0
+            e_out += 0.5 * (H0 + H1) * max(t[k + 1] - tt, 0.0)
+        lum[k] = e_out / dt
+        R_new = R0 + v * t[k + 1]
+        xs[k + 1] = (u / (R_new * R_new)) ** 0.25 if u > 0.0 else 0.0
     return lum, xs
+
 
 
 
@@ -93,11 +99,16 @@ class Recombination(Transform):
     """Recombination-wave diffusion model for hydrogen-rich SNe.
 
     A homologously expanding, uniform-density sphere with an initial radius
-    (``radius_star``) and outer velocity (``vejecta``), whose radiation
-    diffuses out as in Arnett (1980) while an inward-moving recombination
-    front (Arnett & Fu 1989; Nagy et al. 2014) makes the outer, recombined
-    layers transparent. Compact progenitors give 87A-like domes; extended
-    ones give plateaus.
+    (``radius_star``) and outer velocity (``vejecta``). Radiation diffuses
+    out as in Arnett (1980) until the photosphere cools to ``temperature``;
+    then a recombination front moves inward, following Zampieri et al.
+    (2003) and Pumo & Cosentino (2025), with the luminosity set by a
+    photosphere at the front. Compact progenitors give 87A-like domes;
+    extended ones give plateaus.
+
+    ``temperature`` is the effective temperature of the photosphere at the
+    front. Zampieri et al. write L = 2 pi a c R_i^2 T_ion^4, which
+    corresponds to T_ion = temperature / 2^(1/4) (e.g. 6000 K <-> 5045 K).
 
     The initial thermal energy is ``fthermal`` times the kinetic energy
     (3/10) M v^2. 56Ni (passed in as raw heating from the ``nickelcobalt``
@@ -110,8 +121,8 @@ class Recombination(Transform):
 
     _REFERENCES = [
         {'bibcode': '1980ApJ...237..541A'},
-        {'bibcode': '1989ApJ...340..396A'},
-        {'bibcode': '2014A&A...571A..77N'}
+        {'bibcode': '2003MNRAS.338..711Z'},
+        {'bibcode': '2025arXiv250209752P'}
     ]
 
     def process(self, **kwargs):
@@ -122,7 +133,7 @@ class Recombination(Transform):
         m_ej = kwargs[self.key('mejecta')] * M_SUN_CGS
         v_ej = kwargs[self.key('vejecta')] * KM_CGS
         R0 = kwargs[self.key('radius_star')]
-        T_rec = kwargs[self.key('temperature')]
+        T_ph = kwargs[self.key('temperature')]
         m_mix = kwargs[self.key('nimix')]
         f_th = kwargs[self.key('fthermal')]
 
@@ -132,8 +143,7 @@ class Recombination(Transform):
 
         E_th0 = f_th * 0.3 * m_ej * v_ej ** 2
         # Lowest diffusion eigenmode of a uniform sphere of radius R0.
-        t_d0 = 9.0 * kappa * m_ej / (4.0 * np.pi ** 3 * C_CGS * R0)
-        T0 = (np.pi ** 2 * E_th0 / (FOUR_PI * _A_RAD * R0 ** 3)) ** 0.25
+        t_d = 9.0 * kappa * m_ej / (4.0 * np.pi ** 3 * C_CGS * R0)
 
         t_max = max(self._dense_times_since_exp[-1],
                     np.max(self._times_to_process), 1.0)
@@ -149,8 +159,7 @@ class Recombination(Transform):
             heat = heat * -np.expm1(-trap / np.maximum(t_int, 1e-10) ** 2)
 
         lum, x_i = _integrate(
-            t_int * DAY_CGS, heat, R0, v_ej, t_d0, E_th0, T0, T_rec, m_ej,
-            m_mix, _X_TAB, _PSI_TAB, _G_TAB)
+            t_int * DAY_CGS, heat, R0, v_ej, t_d, E_th0, T_ph, m_mix)
         t_mid = 0.5 * (t_int[1:] + t_int[:-1])
 
         mask = self._times_to_process >= 0.0
@@ -160,4 +169,4 @@ class Recombination(Transform):
         return {self.dense_key('luminosities'): new_lums,
                 self.key('recombination_xi'): np.interp(
                     np.maximum(self._times_to_process, 0.0), t_int, x_i),
-                self.key('tau_diffusion'): t_d0 / DAY_CGS}
+                self.key('tau_diffusion'): t_d / DAY_CGS}

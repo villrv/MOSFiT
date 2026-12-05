@@ -1,7 +1,7 @@
 {
     "@references":[
         {
-            "name":"Arnett & Fu 1989; Nagy et al. 2014 (recombination wave); Piro & Kollmeier 2018 (shock cooling)"
+            "name":"Arnett 1980; Zampieri et al. 2003 and Pumo & Cosentino 2025 (recombination front); Piro & Kollmeier 2018 (shock cooling)"
         }
     ],
     "ebv":{
@@ -73,9 +73,9 @@
     },
     "temperature":{
         "kind":"parameter",
-        "value":5500.0,
+        "value":6000.0,
         "class":"parameter",
-        "latex":"T_{\\rm rec}\\,{\\rm (K)}"
+        "latex":"T_{\\rm ph}\\,{\\rm (K)}"
     },
     "kappa":{
         "kind":"parameter",
