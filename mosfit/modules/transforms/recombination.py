@@ -1,6 +1,4 @@
 """Definitions for the `Recombination` class."""
-import warnings
-
 import numpy as np
 from numba import njit
 
@@ -183,16 +181,17 @@ class Recombination(Transform):
         {'bibcode': '2025arXiv250209752P'}
     ]
 
-    _WARNED = False
+    def __init__(self, **kwargs):
+        """Initialize module and warn that it is experimental."""
+        super(Recombination, self).__init__(**kwargs)
+        # MOSFiT silences Python warnings, so use its printer.
+        self._printer.prt(
+            'the typeii / Recombination model is EXPERIMENTAL and '
+            'not ready for production; it fails Type IIP validation tests. '
+            'See mosfit/models/typeii/README.md.', warning=True)
 
     def process(self, **kwargs):
         """Process module."""
-        if not Recombination._WARNED:
-            warnings.warn(
-                'The typeii / Recombination model is EXPERIMENTAL and not '
-                'ready for production: it fails Type IIP validation tests. '
-                'See mosfit/models/typeii/README.md.', stacklevel=2)
-            Recombination._WARNED = True
         Transform.process(self, **kwargs)
         kappa = kwargs[self.key('kappa')]
         kappa_gamma = kwargs[self.key('kappagamma')]
