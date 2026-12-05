@@ -58,7 +58,7 @@ class Shock(Engine):
 
         ts = [
             np.inf
-            if self._rest_t_explosion > x else (x - self._rest_t_explosion)
+            if self._rest_t_explosion >= x else (x - self._rest_t_explosion)
             for x in self._times
         ]
 
